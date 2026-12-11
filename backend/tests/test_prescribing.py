@@ -3,7 +3,14 @@
 The regimen is derived from the classification and the doses from the weight, so these
 tests pin both the derivation itself and what the endpoints do with it.
 """
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
 from app.prescribing import regimen_for, regimen_plan, weight_band
+
+# Treatment that started two weeks ago is still in its intensive phase on any day the
+# tests run. A fixed date stops working once that phase has ended.
+RECENT_START = (datetime.now(ZoneInfo("Africa/Nairobi")).date() - timedelta(days=14)).isoformat()
 
 KNH_DOCTOR = "amina.hassan@knh.clinvia.health"
 KNH_RECEPTION = "mercy.akinyi@knh.clinvia.health"
@@ -129,7 +136,7 @@ def test_extra_pulmonary_needs_an_organ(client, login):
 
 def test_regimen_endpoint_prescribes_every_line_at_once(client, login):
     doc = login(KNH_DOCTOR)
-    code = register(client, doc, weight=60, tb={"type": "pulmonary", "start": "2026-09-01"})
+    code = register(client, doc, weight=60, tb={"type": "pulmonary", "start": RECENT_START})
     plan = client.get(f"/api/patients/{code}/regimen", headers=doc).get_json()
     assert plan["regimen"] == "2HRZE/4HR"
     assert plan["band"]["tablets"] == 4
@@ -145,7 +152,7 @@ def test_regimen_endpoint_prescribes_every_line_at_once(client, login):
 
 def test_re_dosing_replaces_the_regimen_but_not_other_prescriptions(client, login):
     doc = login(KNH_DOCTOR)
-    code = register(client, doc, weight=54, tb={"type": "pulmonary", "start": "2026-09-01"})
+    code = register(client, doc, weight=54, tb={"type": "pulmonary", "start": RECENT_START})
     plan = client.get(f"/api/patients/{code}/regimen", headers=doc).get_json()
     client.post(f"/api/patients/{code}/regimen", json={"lines": plan["lines"]}, headers=doc)
     client.post(f"/api/patients/{code}/medications",
