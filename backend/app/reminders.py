@@ -79,6 +79,12 @@ def send_push(subscription, title, body):
             return "gone"
         current_app.logger.warning("Push failed for subscription %s: %s", subscription.id, exc)
         return "failed"
+    except Exception:
+        # A malformed subscription, a network error or a bad VAPID setting raises
+        # something other than WebPushException. Count it as a failed send so one
+        # device can't stop everyone else's reminder.
+        current_app.logger.exception("Push errored for subscription %s", subscription.id)
+        return "failed"
 
 
 def _deliver_to_user(user_id, title, body, summary):
@@ -110,6 +116,7 @@ def send_due_reminders(now=None):
         "sent": 0,
         "failed": 0,
         "pruned": 0,
+        "errors": 0,
     }
 
     patients = (
@@ -119,25 +126,39 @@ def send_due_reminders(now=None):
     )
     for patient in patients:
         summary["checked"] += 1
-        if now.time() < effective_dose_time(patient):
-            summary["not_yet_due"] += 1
-            continue
-        if patient.last_reminder_sent_on == today:
-            summary["already_reminded"] += 1
-            continue
-        if DoseLog.query.filter_by(patient_id=patient.id, date=today).first():
-            summary["already_logged"] += 1
-            continue
-        if not PushSubscription.query.filter_by(user_id=patient.user_id).first():
-            summary["no_device"] += 1
-            continue
-
-        if _deliver_to_user(patient.user_id, NOTIFICATION_TITLE, build_message(patient, today), summary):
-            patient.last_reminder_sent_on = today
-            summary["reminded"] += 1
+        # One savepoint per patient: if anything about this patient fails, undo just
+        # their changes, log it and carry on, instead of failing the whole run (and
+        # every run after it, since nothing would ever be committed).
+        savepoint = db.session.begin_nested()
+        try:
+            _remind_patient(patient, now, today, summary)
+            savepoint.commit()
+        except Exception:
+            savepoint.rollback()
+            summary["errors"] += 1
+            current_app.logger.exception("Dose reminder failed for patient %s", patient.id)
 
     db.session.commit()
     return summary
+
+
+def _remind_patient(patient, now, today, summary):
+    if now.time() < effective_dose_time(patient):
+        summary["not_yet_due"] += 1
+        return
+    if patient.last_reminder_sent_on == today:
+        summary["already_reminded"] += 1
+        return
+    if DoseLog.query.filter_by(patient_id=patient.id, date=today).first():
+        summary["already_logged"] += 1
+        return
+    if not PushSubscription.query.filter_by(user_id=patient.user_id).first():
+        summary["no_device"] += 1
+        return
+
+    if _deliver_to_user(patient.user_id, NOTIFICATION_TITLE, build_message(patient, today), summary):
+        patient.last_reminder_sent_on = today
+        summary["reminded"] += 1
 
 
 def send_test_reminder(patient):
