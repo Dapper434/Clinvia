@@ -25,6 +25,13 @@ jobs:
             fi
           done
           # --max-time covers Render's cold start (~30-60s) on the first call after it sleeps.
-          curl --fail-with-body --silent --show-error --max-time 120 --retry 2 --retry-delay 20 \
+          # On a 500 the body names the kind of error, e.g. {"kind": "ProgrammingError (UndefinedColumn)"}.
+          summary=$(curl --fail-with-body --silent --show-error --max-time 120 --retry 2 --retry-delay 20 \
             -X POST "$API_URL/api/reminders/run" \
-            -H "X-Cron-Secret: $CRON_SECRET"
+            -H "X-Cron-Secret: $CRON_SECRET") || { echo "$summary"; exit 1; }
+          echo "$summary"
+          errors=$(echo "$summary" | jq -r '.errors // 0')
+          if [ "$errors" != "0" ]; then
+            echo "::error::$errors patient(s) could not be reminded. The traceback is in the backend's logs on Render."
+            exit 1
+          fi
